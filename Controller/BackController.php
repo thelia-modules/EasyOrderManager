@@ -17,6 +17,7 @@ use EasyOrderManager\EasyOrderManager;
 use EasyOrderManager\Event\BeforeFilterEvent;
 use EasyOrderManager\Event\TemplateColumnDefinitionEvent;
 use EasyOrderManager\Event\TemplateFieldEvent;
+use EasyOrderManager\Service\CustomerPortfolio;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\ActiveQuery\Join;
 use Propel\Runtime\Exception\PropelException;
@@ -47,6 +48,10 @@ use Symfony\Component\Routing\Attribute\Route;
 class BackController extends BaseAdminController
 {
     protected const ORDER_INVOICE_ADDRESS_JOIN = 'orderInvoiceAddressJoin';
+
+    public function __construct(private readonly CustomerPortfolio $portfolio)
+    {
+    }
 
     #[Route('/list', name: '_list', methods: ['GET', 'POST'])]
     public function listAction(RequestStack $requestStack, EventDispatcherInterface $dispatcher): Response
@@ -93,6 +98,10 @@ class BackController extends BaseAdminController
             $this->applySearchOrder($request, $query);
             $this->applySearchCompany($request, $query);
             $this->applySearchCustomer($request, $query);
+
+            // Added after the filters and the searches, so that none of their OR conditions can widen it.
+            $this->portfolio->restrict($queryCount, OrderTableMap::COL_CUSTOMER_ID);
+            $this->portfolio->restrict($query, OrderTableMap::COL_CUSTOMER_ID);
 
             $querySearchCount = clone $query;
 
@@ -371,9 +380,8 @@ class BackController extends BaseAdminController
         $orderIds = array_map('intval', $request->request->all('order_ids'));
         $statusId = (int) $request->request->get('status_id');
 
-        $orders = OrderQuery::create()
-            ->filterById($orderIds, Criteria::IN)
-            ->find();
+        // An order out of the portfolio is skipped as one that does not exist.
+        $orders = $this->findReachableOrders($orderIds);
 
         $updatedOrders = [];
 
@@ -408,9 +416,7 @@ class BackController extends BaseAdminController
 
         $orderIds = array_map('intval', $request->request->all('order_ids'));
 
-        $orders = OrderQuery::create()
-            ->filterById($orderIds, Criteria::IN)
-            ->find();
+        $orders = $this->findReachableOrders($orderIds);
 
         $statuses = [];
 
@@ -424,5 +430,16 @@ class BackController extends BaseAdminController
         }
 
         return new JsonResponse(['statuses' => $statuses]);
+    }
+
+    /**
+     * @param array<int> $orderIds
+     */
+    protected function findReachableOrders(array $orderIds): iterable
+    {
+        $query = OrderQuery::create()->filterById($orderIds, Criteria::IN);
+        $this->portfolio->restrict($query, OrderTableMap::COL_CUSTOMER_ID);
+
+        return $query->find();
     }
 }
